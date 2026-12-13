@@ -145,14 +145,14 @@ class MainWindow(QMainWindow):
 
         # 메인 탭 위젯
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_dashboard_tab(), "📊 대시보드 & 감시종목")
+        self.tabs.addTab(self._build_dashboard_tab(), "📊 대시보드 && 감시종목")
 
         self.preset_editor = PresetEditorWidget(self.preset_manager)
         self.preset_editor.presets_changed.connect(self._on_presets_changed)
         self.tabs.addTab(self.preset_editor, "⚙ 조건식 관리 (불러오기/편집)")
 
         self.tabs.addTab(self._build_orders_tab(), "📜 거래 내역")
-        self.tabs.addTab(self._build_settings_tab(), "🔑 API & 환경 설정")
+        self.tabs.addTab(self._build_settings_tab(), "🔑 API && 환경 설정")
 
         main_layout.addWidget(self.tabs)
 
@@ -188,7 +188,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(splitter, stretch=1)
 
         # 상단: 감시 종목 + 조건식 매핑
-        watch_box = QGroupBox("감시 종목 (Watchlist) & 조건식 연결")
+        watch_box = QGroupBox("감시 종목 (Watchlist) && 조건식 연결")
         w_layout = QVBoxLayout(watch_box)
 
         add_row = QHBoxLayout()
@@ -550,6 +550,8 @@ class MainWindow(QMainWindow):
             self._append_log(f"감시 종목 삭제: {removed.name}({removed.code})")
 
     def _refresh_watchlist_table(self) -> None:
+        self.watch_table.clearContents()
+        self.watch_table.setRowCount(0)
         self.watch_table.setRowCount(len(self.watchlist))
         for row, item in enumerate(self.watchlist):
             # 0: 활성 체크박스

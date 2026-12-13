@@ -28,3 +28,20 @@ KB증권 Open API 연동 및 **API 키 없이도 바로 테스트할 수 있는 
   .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm kb_autotrader.spec
   ```
   빌드가 완료되면 `dist\KB_AutoTrader.exe` 파일이 생성됩니다.
+
+## 화면 미리보기 (스크린샷 가이드)
+
+> 전체 스크린샷 사용 설명서는 `docs/사용법_가이드.html` (또는 배포 폴더의 `dist/사용법_가이드.html`) 파일을 브라우저로 열어 확인하실 수 있습니다.
+
+### 1. 대시보드 & 감시종목
+![대시보드](docs/images/01_dashboard.png)
+
+### 2. 조건식 관리 (생성 / JSON 불러오기 & 내보내기)
+![조건식 관리](docs/images/02_presets.png)
+
+### 3. 거래 내역 (CSV 내보내기 / 가상계좌 초기화)
+![거래 내역](docs/images/03_orders.png)
+
+### 4. KB증권 Open API & 안전장치 설정
+![API 및 환경 설정](docs/images/04_settings.png)
+
