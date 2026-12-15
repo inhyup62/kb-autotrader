@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
 from .broker import BaseBroker
 from .market_data import MarketDataProvider
-from .models import AccountSummary, AppSettings, OrderRecord, StockQuote, WatchItem
+from .models import (
+    AccountSummary,
+    AppSettings,
+    OrderRecord,
+    StockQuote,
+    WatchItem,
+    format_price,
+)
 from .notifier import TelegramNotifier
 from .strategy import (
     PresetManager,
@@ -18,8 +25,8 @@ from .strategy import (
 )
 
 
-def is_krx_market_open(now: datetime | None = None) -> bool:
-    """국내 정규장(평일 09:00 ~ 15:30) 여부 판별."""
+def is_krx_market_open(now: Optional[datetime] = None) -> bool:
+    """국내 정규장(평일 09:00 ~ 15:30 KST) 여부 판별."""
     now = now or datetime.now()
     if now.weekday() >= 5:
         return False
@@ -27,8 +34,50 @@ def is_krx_market_open(now: datetime | None = None) -> bool:
     return 900 <= hhmm <= 1530
 
 
+def is_us_market_open(now: Optional[datetime] = None) -> bool:
+    """미국 정규장(KST 기준 월~금 밤 22:30~24:00, 화~토 새벽 00:00~06:00) 여부 판별."""
+    now = now or datetime.now()
+    wd = now.weekday()  # 0=월 ... 5=토, 6=일
+    hhmm = now.hour * 100 + now.minute
+    if wd in (0, 1, 2, 3, 4) and hhmm >= 2230:
+        return True
+    if wd in (1, 2, 3, 4, 5) and hhmm <= 600:
+        return True
+    return False
+
+
+def is_market_open(market: str, now: Optional[datetime] = None) -> bool:
+    if market == "US":
+        return is_us_market_open(now)
+    return is_krx_market_open(now)
+
+
+class QuoteRefreshWorker(QThread):
+    """대기 중에도 UI 프리징 없이 시세와 지표를 백그라운드 갱신하는 스레드."""
+
+    quote_ready = Signal(object, dict)  # (StockQuote, indicators)
+    finished_batch = Signal(float)  # usd_krw_rate
+
+    def __init__(self, market_data: MarketDataProvider, watchlist: List[WatchItem]):
+        super().__init__()
+        self.market_data = market_data
+        self.watchlist = list(watchlist)
+
+    def run(self) -> None:
+        fx_rate = self.market_data.get_usd_krw_rate()
+        for item in self.watchlist:
+            try:
+                quote = self.market_data.get_quote(item.code, item.name)
+                closes = self.market_data.get_close_history(item.code, count=60, current_price=quote.price)
+                ind = compute_indicator_snapshot(closes)
+                self.quote_ready.emit(quote, ind)
+            except Exception:
+                continue
+        self.finished_batch.emit(fx_rate)
+
+
 class TradingEngine(QThread):
-    """백그라운드 자동매매 실행 스레드."""
+    """백그라운드 자동매매 실행 스레드 (국내/미국 통합 지원)."""
 
     log_emitted = Signal(str)
     quote_updated = Signal(object, dict)  # (StockQuote, indicator_snapshot)
@@ -72,7 +121,6 @@ class TradingEngine(QThread):
             except Exception as exc:
                 self._log(f"[오류] 루프 처리 중 예외: {exc}")
 
-            # 0.2초 단위로 쪼개 대기하여 중지 버튼 반응성 확보
             sleep_steps = max(1, int(self.settings.poll_interval_sec * 5))
             for _ in range(sleep_steps):
                 if not self._running:
@@ -83,10 +131,6 @@ class TradingEngine(QThread):
         self._log("■ 자동매매 중지됨")
 
     def _tick(self) -> None:
-        if not self.settings.allow_after_hours and not is_krx_market_open():
-            self._log("장 운영 시간(평일 09:00~15:30)이 아니어서 대기 중입니다. (설정에서 장외 테스트 허용 가능)")
-            return
-
         # 일일 최대 손실 한도 체크 (서킷 브레이커)
         summary = self.broker.get_account_summary(self._latest_prices)
         self.account_updated.emit(summary)
@@ -106,11 +150,16 @@ class TradingEngine(QThread):
             self._log("활성화된 감시 종목이 없습니다.")
             return
 
+        usd_krw = self.market_data.get_usd_krw_rate()
+
         for item in active_items:
             if not self._running:
                 break
             preset = self.preset_manager.get(item.preset_id)
             if not preset:
+                continue
+
+            if not self.settings.allow_after_hours and not is_market_open(item.market):
                 continue
 
             try:
@@ -149,7 +198,7 @@ class TradingEngine(QThread):
                         self.order_executed.emit(order)
                         msg = (
                             f"🔵 [매도 체결] {order.name}({order.code}) {order.quantity}주 @ "
-                            f"{order.price:,.0f}원 | 손익 {order.realized_pnl:+,.0f}원 | 사유: {sell_reason}"
+                            f"{format_price(order.price, order.currency)} | 손익 {order.realized_pnl:+,.0f}원 | 사유: {sell_reason}"
                         )
                         self._log(msg)
                         self.notifier.send(msg)
@@ -162,11 +211,12 @@ class TradingEngine(QThread):
             if not in_cooldown and current_buy_count < preset.max_buy_count:
                 should_buy, buy_reason = evaluate_buy_conditions(preset, quote, closes)
                 if should_buy:
-                    qty = int(preset.order_amount // quote.price)
+                    unit_price_krw = quote.price * (usd_krw if quote.market == "US" else 1.0)
+                    qty = int(preset.order_amount // unit_price_krw)
                     if qty <= 0:
                         self._log(
-                            f"[매수 보류] {quote.name} 현재가({quote.price:,.0f}원)가 "
-                            f"1회 주문금액({preset.order_amount:,.0f}원)보다 높습니다."
+                            f"[매수 보류] {quote.name} 1주 가격({format_price(quote.price, quote.currency)}, "
+                            f"약 {unit_price_krw:,.0f}원)이 1회 주문금액({preset.order_amount:,.0f}원)보다 높습니다."
                         )
                         continue
                     try:
@@ -182,14 +232,13 @@ class TradingEngine(QThread):
                         self.order_executed.emit(order)
                         msg = (
                             f"🔴 [매수 체결] {order.name}({order.code}) {order.quantity}주 @ "
-                            f"{order.price:,.0f}원 | 사유: {buy_reason}"
+                            f"{format_price(order.price, order.currency)} | 사유: {buy_reason}"
                         )
                         self._log(msg)
                         self.notifier.send(msg)
                     except Exception as exc:
                         self._log(f"[매수 실패] {item.name}({item.code}): {exc}")
 
-        # 루프 끝에 계좌 요약 갱신
         summary = self.broker.get_account_summary(self._latest_prices)
         self.account_updated.emit(summary)
 

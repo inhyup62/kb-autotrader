@@ -15,7 +15,14 @@ from src.indicators import (
     is_golden_cross,
 )
 from src.market_data import MarketDataProvider
-from src.models import ConditionRule, Position, StockQuote, StrategyPreset
+from src.models import (
+    ConditionRule,
+    Position,
+    StockQuote,
+    StrategyPreset,
+    detect_market,
+    is_valid_symbol,
+)
 from src.storage import AppStorage
 from src.strategy import PresetManager, evaluate_buy_conditions, evaluate_sell_conditions
 
@@ -122,18 +129,67 @@ class TestAutoTraderCore(unittest.TestCase):
         md = MarketDataProvider(kb_client=None, mode="sim")
         q = md.get_quote("005930")
         self.assertEqual(q.code, "005930")
+        self.assertEqual(q.market, "KR")
         self.assertGreater(q.price, 0)
         closes = md.get_close_history("005930", count=30, current_price=q.price)
         self.assertEqual(len(closes), 30)
+
+        # 미국주식 시뮬레이션 테스트
+        q_us = md.get_quote("AAPL")
+        self.assertEqual(q_us.code, "AAPL")
+        self.assertEqual(q_us.market, "US")
+        self.assertEqual(q_us.currency, "USD")
+        self.assertGreater(q_us.price, 0)
+
+    def test_us_stock_virtual_broker_fx(self) -> None:
+        self.assertEqual(detect_market("005930"), "KR")
+        self.assertEqual(detect_market("AAPL"), "US")
+        self.assertEqual(detect_market("BRK-B"), "US")
+        self.assertTrue(is_valid_symbol("NVDA"))
+        self.assertFalse(is_valid_symbol("12345"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            storage = AppStorage(
+                db_path=tmp_path / "us_test.db",
+                settings_path=tmp_path / "settings.json",
+                watchlist_path=tmp_path / "watchlist.json",
+            )
+            broker = VirtualBroker(storage, apply_fee=False, fx_rate_getter=lambda: 1400.0)
+
+            # AAPL 2주 @ $200 -> 2 * 200 * 1400 = 560,000원 차감
+            buy_o = broker.buy("AAPL", "Apple", 2, 200.0, "미국 매수 테스트")
+            self.assertEqual(buy_o.currency, "USD")
+            self.assertAlmostEqual(storage.get_virtual_cash(), 9_440_000.0)
+
+            # AAPL 2주 @ $220 매도 -> +$40 * 1400 = +56,000원 수익
+            sell_o = broker.sell("AAPL", "Apple", 2, 220.0, "미국 매도 테스트")
+            self.assertAlmostEqual(sell_o.realized_pnl, 56_000.0)
+            self.assertAlmostEqual(storage.get_virtual_cash(), 10_056_000.0)
+
+    def test_stock_search_kr_and_us(self) -> None:
+        md = MarketDataProvider(kb_client=None, mode="sim")
+        # 한글 국내주식 검색
+        res_kr = md.search_stocks("삼성")
+        self.assertTrue(any(r["code"] == "005930" and r["market"] == "KR" for r in res_kr))
+        # 한글 별칭으로 미국주식 검색 ("테슬라" -> TSLA)
+        res_tsla = md.search_stocks("테슬라")
+        self.assertTrue(any(r["code"] == "TSLA" and r["market"] == "US" for r in res_tsla))
+        # 영문 티커 검색
+        res_nvda = md.search_stocks("nvda")
+        self.assertTrue(any(r["code"] == "NVDA" and r["market"] == "US" for r in res_nvda))
 
     def test_gui_smoke_offscreen(self) -> None:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         from PySide6.QtWidgets import QApplication
         from src.ui.main_window import MainWindow
+        from src.ui.stock_search_dialog import StockSearchDialog
 
         app = QApplication.instance() or QApplication([])
         win = MainWindow()
         self.assertEqual(win.tabs.count(), 4)
+        dlg = StockSearchDialog(win.market_data, initial_query="삼성", parent=win)
+        dlg.close()
         win.close()
 
 

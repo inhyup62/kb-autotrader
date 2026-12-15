@@ -15,7 +15,7 @@ from .config import (
     get_settings_path,
     get_watchlist_path,
 )
-from .models import AppSettings, OrderRecord, Position, WatchItem
+from .models import AppSettings, OrderRecord, Position, WatchItem, detect_market
 
 _SECRET_FIELDS = {"kb_app_key", "kb_app_secret", "kb_account_no", "telegram_bot_token"}
 
@@ -55,7 +55,9 @@ class AppStorage:
                     name TEXT NOT NULL,
                     quantity INTEGER NOT NULL,
                     avg_price REAL NOT NULL,
-                    highest_price REAL NOT NULL DEFAULT 0
+                    highest_price REAL NOT NULL DEFAULT 0,
+                    market TEXT NOT NULL DEFAULT 'KR',
+                    currency TEXT NOT NULL DEFAULT 'KRW'
                 );
 
                 CREATE TABLE IF NOT EXISTS orders (
@@ -70,10 +72,18 @@ class AppStorage:
                     fee REAL NOT NULL DEFAULT 0,
                     realized_pnl REAL NOT NULL DEFAULT 0,
                     reason TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'FILLED'
+                    status TEXT NOT NULL DEFAULT 'FILLED',
+                    market TEXT NOT NULL DEFAULT 'KR',
+                    currency TEXT NOT NULL DEFAULT 'KRW'
                 );
                 """
             )
+            # 기존 v1.0 DB 자동 마이그레이션 (market / currency 컬럼 추가)
+            self._ensure_column(conn, "virtual_positions", "market", "TEXT NOT NULL DEFAULT 'KR'")
+            self._ensure_column(conn, "virtual_positions", "currency", "TEXT NOT NULL DEFAULT 'KRW'")
+            self._ensure_column(conn, "orders", "market", "TEXT NOT NULL DEFAULT 'KR'")
+            self._ensure_column(conn, "orders", "currency", "TEXT NOT NULL DEFAULT 'KRW'")
+
             row = conn.execute("SELECT id FROM virtual_account WHERE id = 1").fetchone()
             if row is None:
                 now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -81,6 +91,12 @@ class AppStorage:
                     "INSERT INTO virtual_account (id, cash, initial_cash, updated_at) VALUES (1, ?, ?, ?)",
                     (10_000_000.0, 10_000_000.0, now),
                 )
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: str) -> None:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
 
     # --- Settings ---
     def load_settings(self) -> AppSettings:
@@ -117,11 +133,12 @@ class AppStorage:
     # --- Watchlist ---
     def load_watchlist(self) -> List[WatchItem]:
         if not self.watchlist_path.exists():
-            # 기본 샘플 관심종목 (삼성전자, SK하이닉스, NAVER)
+            # 기본 샘플 관심종목 (국내 + 미국주식 함께 제공)
             defaults = [
-                WatchItem(code="005930", name="삼성전자", preset_id="preset_rsi_rebound", enabled=True),
-                WatchItem(code="000660", name="SK하이닉스", preset_id="preset_ma_golden", enabled=True),
-                WatchItem(code="035420", name="NAVER", preset_id="preset_bb_swing", enabled=False),
+                WatchItem(code="005930", name="삼성전자", preset_id="preset_rsi_rebound", enabled=True, market="KR"),
+                WatchItem(code="000660", name="SK하이닉스", preset_id="preset_ma_golden", enabled=True, market="KR"),
+                WatchItem(code="AAPL", name="Apple", preset_id="preset_rsi_rebound", enabled=True, market="US"),
+                WatchItem(code="NVDA", name="NVIDIA", preset_id="preset_bb_swing", enabled=False, market="US"),
             ]
             self.save_watchlist(defaults)
             return defaults
@@ -167,6 +184,8 @@ class AppStorage:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM virtual_positions WHERE quantity > 0").fetchall()
             for r in rows:
+                market = r["market"] or detect_market(r["code"])
+                currency = r["currency"] or ("USD" if market == "US" else "KRW")
                 result[r["code"]] = Position(
                     code=r["code"],
                     name=r["name"],
@@ -174,6 +193,8 @@ class AppStorage:
                     avg_price=float(r["avg_price"]),
                     current_price=float(r["avg_price"]),
                     highest_price=float(r["highest_price"]),
+                    market=market,
+                    currency=currency,
                 )
         return result
 
@@ -184,15 +205,17 @@ class AppStorage:
             else:
                 conn.execute(
                     """
-                    INSERT INTO virtual_positions (code, name, quantity, avg_price, highest_price)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO virtual_positions (code, name, quantity, avg_price, highest_price, market, currency)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(code) DO UPDATE SET
                         name = excluded.name,
                         quantity = excluded.quantity,
                         avg_price = excluded.avg_price,
-                        highest_price = excluded.highest_price
+                        highest_price = excluded.highest_price,
+                        market = excluded.market,
+                        currency = excluded.currency
                     """,
-                    (pos.code, pos.name, pos.quantity, pos.avg_price, pos.highest_price),
+                    (pos.code, pos.name, pos.quantity, pos.avg_price, pos.highest_price, pos.market, pos.currency),
                 )
 
     def update_position_highest_price(self, code: str, highest_price: float) -> None:
@@ -207,8 +230,8 @@ class AppStorage:
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO orders (timestamp, mode, side, code, name, quantity, price, fee, realized_pnl, reason, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO orders (timestamp, mode, side, code, name, quantity, price, fee, realized_pnl, reason, status, market, currency)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order.timestamp,
@@ -222,6 +245,8 @@ class AppStorage:
                     order.realized_pnl,
                     order.reason,
                     order.status,
+                    order.market,
+                    order.currency,
                 ),
             )
             order.id = cur.lastrowid
@@ -253,6 +278,8 @@ class AppStorage:
                 realized_pnl=float(r["realized_pnl"]),
                 reason=r["reason"],
                 status=r["status"],
+                market=r["market"] or detect_market(r["code"]),
+                currency=r["currency"] or ("USD" if (r["market"] or detect_market(r["code"])) == "US" else "KRW"),
             )
             for r in rows
         ]

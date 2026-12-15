@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import requests
 
-from .models import Position, StockQuote
+from .models import Position, StockQuote, detect_market
 
 
 class KBAPIError(Exception):
@@ -16,10 +16,7 @@ class KBAPIError(Exception):
 class KBOpenAPIClient:
     """KB증권 Open API (REST / OAuth 2.0) 연동 클라이언트.
 
-    - API 키가 없어도 프로그램의 연습 모드(무료 시세/시뮬레이션)는 정상 동작합니다.
-    - KB증권 Open API 포털(https://openapi.kbsec.com/intro)에서 발급받은
-      App Key / App Secret을 설정하면 실거래 및 KB 시세 조회에 사용할 수 있습니다.
-    - KB증권 API 규격 업데이트 시 아래 ENDPOINTS 상수만 수정하면 바로 반영됩니다.
+    국내주식(KR) 및 해외주식(US) 시세 조회·주문·잔고 조회를 지원합니다.
     """
 
     ENDPOINTS = {
@@ -27,6 +24,8 @@ class KBOpenAPIClient:
         "domestic_price": "/v1/domestic-stock/quotations/inquire-price",
         "domestic_order": "/v1/domestic-stock/trading/order-cash",
         "domestic_balance": "/v1/domestic-stock/trading/inquire-balance",
+        "overseas_price": "/v1/overseas-stock/quotations/price",
+        "overseas_order": "/v1/overseas-stock/trading/order",
     }
 
     def __init__(
@@ -106,6 +105,11 @@ class KBOpenAPIClient:
         except Exception as exc:
             return False, str(exc)
 
+    def get_quote(self, code: str, fallback_name: str = "") -> StockQuote:
+        if detect_market(code) == "US":
+            return self.get_overseas_quote(code, fallback_name)
+        return self.get_domestic_quote(code, fallback_name)
+
     def get_domestic_quote(self, code: str, fallback_name: str = "") -> StockQuote:
         """국내주식 현재가 조회 (POST)."""
         url = f"{self.base_url}{self.ENDPOINTS['domestic_price']}"
@@ -115,21 +119,16 @@ class KBOpenAPIClient:
             "mrkt_div_code": "J",
         }
         try:
-            resp = self._session.post(
-                url,
-                json=payload,
-                headers=self._headers(),
-                timeout=self.timeout,
-            )
+            resp = self._session.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
             resp.raise_for_status()
             data = resp.json()
         except requests.RequestException as exc:
-            raise KBAPIError(f"시세 조회 실패({code}): {exc}") from exc
+            raise KBAPIError(f"국내 시세 조회 실패({code}): {exc}") from exc
 
         output = data.get("output") or data.get("data") or data
         price = float(output.get("stck_prpr") or output.get("cur_prc") or 0)
         if price <= 0:
-            raise KBAPIError(f"시세 응답 파싱 실패({code}): {data}")
+            raise KBAPIError(f"국내 시세 응답 파싱 실패({code}): {data}")
 
         prev_close = float(output.get("stck_sdpr") or output.get("base_prc") or price)
         change_pct = float(output.get("prdy_ctrt") or 0.0)
@@ -147,7 +146,61 @@ class KBOpenAPIClient:
             low=float(output.get("stck_lwpr") or price),
             timestamp=datetime.now().strftime("%H:%M:%S"),
             source="KB API",
+            market="KR",
+            currency="KRW",
         )
+
+    def get_overseas_quote(self, symbol: str, fallback_name: str = "", exchange: str = "NAS") -> StockQuote:
+        """해외주식(미국) 현재가 조회 (POST)."""
+        url = f"{self.base_url}{self.ENDPOINTS['overseas_price']}"
+        payload = {
+            "tr_id": "OVERSEAS_PRICE",
+            "excd": exchange,
+            "symb": symbol.upper(),
+        }
+        try:
+            resp = self._session.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+            resp.raise_for_status()
+            data = resp.json()
+        except requests.RequestException as exc:
+            raise KBAPIError(f"해외 시세 조회 실패({symbol}): {exc}") from exc
+
+        output = data.get("output") or data.get("data") or data
+        price = float(output.get("last") or output.get("cur_prc") or 0)
+        if price <= 0:
+            raise KBAPIError(f"해외 시세 응답 파싱 실패({symbol}): {data}")
+
+        prev_close = float(output.get("base") or price)
+        change_pct = float(output.get("rate") or 0.0)
+        if change_pct == 0.0 and prev_close > 0:
+            change_pct = ((price - prev_close) / prev_close) * 100.0
+
+        return StockQuote(
+            code=symbol.upper(),
+            name=str(output.get("rsym") or output.get("stk_nm") or fallback_name or symbol.upper()),
+            price=round(price, 2),
+            prev_close=round(prev_close, 2),
+            change_pct=round(change_pct, 2),
+            volume=int(float(output.get("tvol") or 0)),
+            high=float(output.get("high") or price),
+            low=float(output.get("low") or price),
+            timestamp=datetime.now().strftime("%H:%M:%S"),
+            source="KB API(미국)",
+            market="US",
+            currency="USD",
+        )
+
+    def place_order(
+        self,
+        side: str,
+        code: str,
+        quantity: int,
+        price: float = 0.0,
+        order_type: str = "market",
+    ) -> Dict[str, Any]:
+        if detect_market(code) == "US":
+            return self.place_overseas_order(side, code, quantity, price=price, order_type=order_type)
+        return self.place_domestic_order(side, code, quantity, price=price, order_type=order_type)
 
     def place_domestic_order(
         self,
@@ -162,7 +215,7 @@ class KBOpenAPIClient:
             raise KBAPIError("KB증권 계좌번호가 설정되지 않았습니다.")
 
         url = f"{self.base_url}{self.ENDPOINTS['domestic_order']}"
-        ord_dvsn = "01" if order_type == "market" else "00"  # 01: 시장가, 00: 지정가
+        ord_dvsn = "01" if order_type == "market" else "00"
         payload = {
             "cano": self.account_no[:8],
             "acnt_prdt_cd": self.account_prdt,
@@ -173,16 +226,42 @@ class KBOpenAPIClient:
             "ord_unpr": "0" if order_type == "market" else str(int(price)),
         }
         try:
-            resp = self._session.post(
-                url,
-                json=payload,
-                headers=self._headers(),
-                timeout=self.timeout,
-            )
+            resp = self._session.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
             resp.raise_for_status()
             return resp.json()
         except requests.RequestException as exc:
-            raise KBAPIError(f"주문 전송 실패({side} {code}): {exc}") from exc
+            raise KBAPIError(f"국내 주문 전송 실패({side} {code}): {exc}") from exc
+
+    def place_overseas_order(
+        self,
+        side: str,
+        symbol: str,
+        quantity: int,
+        price: float = 0.0,
+        order_type: str = "limit",
+        exchange: str = "NASD",
+    ) -> Dict[str, Any]:
+        """해외주식(미국) 매수/매도 주문."""
+        if not self.account_no:
+            raise KBAPIError("KB증권 계좌번호가 설정되지 않았습니다.")
+
+        url = f"{self.base_url}{self.ENDPOINTS['overseas_order']}"
+        payload = {
+            "cano": self.account_no[:8],
+            "acnt_prdt_cd": self.account_prdt,
+            "ovrs_excg_cd": exchange,
+            "pdno": symbol.upper(),
+            "sll_buy_dvsn_cd": "02" if side.upper() == "BUY" else "01",
+            "ord_dvsn": "00" if order_type == "limit" else "01",
+            "ord_qty": str(int(quantity)),
+            "ovrs_ord_unpr": f"{price:.2f}" if price > 0 else "0",
+        }
+        try:
+            resp = self._session.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as exc:
+            raise KBAPIError(f"해외 주문 전송 실패({side} {symbol}): {exc}") from exc
 
     def get_balance(self) -> Tuple[float, List[Position]]:
         """계좌 예수금 및 보유종목 조회."""
@@ -195,12 +274,7 @@ class KBOpenAPIClient:
             "acnt_prdt_cd": self.account_prdt,
         }
         try:
-            resp = self._session.post(
-                url,
-                json=payload,
-                headers=self._headers(),
-                timeout=self.timeout,
-            )
+            resp = self._session.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
             resp.raise_for_status()
             data = resp.json()
         except requests.RequestException as exc:
@@ -218,16 +292,20 @@ class KBOpenAPIClient:
             qty = int(float(row.get("hldg_qty") or 0))
             if qty <= 0:
                 continue
+            code = str(row.get("pdno") or "")
+            market = detect_market(code)
             cur_price = float(row.get("prpr") or 0)
             avg_price = float(row.get("pchs_avg_pric") or cur_price)
             positions.append(
                 Position(
-                    code=str(row.get("pdno") or ""),
+                    code=code,
                     name=str(row.get("prdt_name") or ""),
                     quantity=qty,
                     avg_price=avg_price,
                     current_price=cur_price,
                     highest_price=max(cur_price, avg_price),
+                    market=market,
+                    currency="USD" if market == "US" else "KRW",
                 )
             )
         return cash, positions
