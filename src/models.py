@@ -228,6 +228,7 @@ class WatchItem:
 
 @dataclass
 class AppSettings:
+    ui_mode: str = "easy"  # "easy" (부모님용 간편 화면 기본) | "expert" (상세 화면)
     mode: str = "virtual"  # "virtual" | "live"
     data_source: str = "auto"  # "auto" | "kb" | "naver" | "sim"
     poll_interval_sec: int = 5

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..broker import BaseBroker, KBLiveBroker, VirtualBroker
+from ..config import get_resource_path
 from ..engine import QuoteRefreshWorker, TradingEngine
 from ..kb_api import KBOpenAPIClient
 from ..market_data import MarketDataProvider
@@ -49,6 +51,7 @@ from ..models import (
 from ..notifier import TelegramNotifier
 from ..storage import AppStorage
 from ..strategy import PresetManager
+from .easy_view import EasyDashboardWidget
 from .preset_editor import PresetEditorWidget
 from .stock_search_dialog import StockSearchDialog
 
@@ -56,8 +59,11 @@ from .stock_search_dialog import StockSearchDialog
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("KB 자동매매 스튜디오 v1.1 (국내·미국주식 / 연습·실전 겸용)")
-        self.resize(1280, 840)
+        self.setWindowTitle("KB 자동매매 스튜디오 v1.2 (간편 모드 기본 / 국내·미국주식)")
+        self.resize(1240, 820)
+        icon_path = get_resource_path("assets/app_icon.ico")
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
         self.storage = AppStorage()
         self.settings: AppSettings = self.storage.load_settings()
@@ -134,20 +140,31 @@ class MainWindow(QMainWindow):
         h_layout = QHBoxLayout(header)
         h_layout.setContentsMargins(6, 4, 6, 4)
 
-        title = QLabel("📈 KB 자동매매 스튜디오")
-        title.setStyleSheet("font-size: 16px; font-weight: 800; color: #f8fafc;")
+        logo_path = get_resource_path("assets/app_icon.png")
+        if logo_path.exists():
+            logo_lbl = QLabel()
+            logo_lbl.setPixmap(QPixmap(str(logo_path)).scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            h_layout.addWidget(logo_lbl)
+
+        title = QLabel("KB 자동매매 스튜디오")
+        title.setStyleSheet("font-size: 18px; font-weight: 800; color: #0f172a;")
         h_layout.addWidget(title)
+
+        # 상세 화면 전용 상단 컨트롤 컨테이너 (간편 화면에서는 숨겨서 깔끔하게 유지)
+        self.expert_header_box = QWidget()
+        eh_layout = QHBoxLayout(self.expert_header_box)
+        eh_layout.setContentsMargins(6, 0, 0, 0)
+        eh_layout.setSpacing(8)
 
         self.mode_badge = QLabel("연습 모드 (가상계좌)")
         self.mode_badge.setObjectName("ModeBadgeVirtual")
-        h_layout.addWidget(self.mode_badge)
+        eh_layout.addWidget(self.mode_badge)
 
-        h_layout.addSpacing(8)
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("연습 모드 (가상계좌 - API 불필요)", "virtual")
         self.mode_combo.addItem("실전 모드 (KB증권 Open API)", "live")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        h_layout.addWidget(self.mode_combo)
+        eh_layout.addWidget(self.mode_combo)
 
         self.quick_source_combo = QComboBox()
         self.quick_source_combo.addItem("자동 (KB→무료시세→모의)", "auto")
@@ -155,35 +172,52 @@ class MainWindow(QMainWindow):
         self.quick_source_combo.addItem("시뮬레이션 (24시간 테스트)", "sim")
         self.quick_source_combo.addItem("KB증권 API 전용", "kb")
         self.quick_source_combo.currentIndexChanged.connect(self._on_quick_source_changed)
-        h_layout.addWidget(self.quick_source_combo)
+        eh_layout.addWidget(self.quick_source_combo)
 
         self.auto_refresh_chk = QCheckBox("시세 자동갱신")
         self.auto_refresh_chk.setToolTip("자동매매 시작 전에도 설정된 주기마다 실시간 시세를 자동 갱신합니다.")
         self.auto_refresh_chk.stateChanged.connect(self._on_auto_refresh_toggled)
-        h_layout.addWidget(self.auto_refresh_chk)
-
-        h_layout.addStretch()
+        eh_layout.addWidget(self.auto_refresh_chk)
 
         self.fx_label = QLabel(f"USD/KRW {self.settings.usd_krw_rate:,.0f}원")
-        self.fx_label.setStyleSheet("color: #93c5fd; font-size: 12px; font-weight: 600;")
-        h_layout.addWidget(self.fx_label)
+        self.fx_label.setStyleSheet("color: #2563eb; font-size: 12px; font-weight: 700;")
+        eh_layout.addWidget(self.fx_label)
 
         self.status_label = QLabel("대기 중")
-        self.status_label.setStyleSheet("color: #94a3b8; font-weight: 600;")
-        h_layout.addWidget(self.status_label)
-
-        self.btn_refresh = QPushButton("🔄 시세 갱신")
-        self.btn_refresh.clicked.connect(self._manual_refresh_quotes)
-        h_layout.addWidget(self.btn_refresh)
+        self.status_label.setStyleSheet("color: #475569; font-weight: 700;")
+        eh_layout.addWidget(self.status_label)
 
         self.btn_start_stop = QPushButton("▶ 자동매매 시작")
         self.btn_start_stop.setObjectName("StartBtn")
         self.btn_start_stop.clicked.connect(self._toggle_engine)
-        h_layout.addWidget(self.btn_start_stop)
+        eh_layout.addWidget(self.btn_start_stop)
+
+        h_layout.addWidget(self.expert_header_box)
+        h_layout.addStretch()
+
+        self.btn_refresh = QPushButton("🔄 시세 새로고침")
+        self.btn_refresh.clicked.connect(self._manual_refresh_quotes)
+        h_layout.addWidget(self.btn_refresh)
+
+        self.btn_toggle_ui_mode = QPushButton("⚙ 상세 화면 (조건식·API 설정)")
+        self.btn_toggle_ui_mode.clicked.connect(self._toggle_ui_mode)
+        h_layout.addWidget(self.btn_toggle_ui_mode)
 
         main_layout.addWidget(header)
 
-        # 메인 탭 위젯
+        # 메인 뷰 스택: 0 = 부모님용 간편 화면(기본), 1 = 상세 4탭 화면
+        self.view_stack = QStackedWidget()
+
+        self.easy_view = EasyDashboardWidget(self.preset_manager)
+        self.easy_view.toggle_engine_requested.connect(self._toggle_engine)
+        self.easy_view.search_stock_requested.connect(lambda: self._open_stock_search_dialog(""))
+        self.easy_view.remove_stock_requested.connect(self._remove_watch_item_by_row)
+        self.easy_view.manual_buy_requested.connect(self._manual_buy_by_row)
+        self.easy_view.manual_sell_requested.connect(self._manual_sell_position)
+        self.easy_view.watch_toggle_changed.connect(self._on_easy_watch_toggle)
+        self.easy_view.watch_preset_changed.connect(self._on_easy_watch_preset_changed)
+        self.view_stack.addWidget(self.easy_view)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_dashboard_tab(), "📊 대시보드 && 감시종목")
 
@@ -193,8 +227,9 @@ class MainWindow(QMainWindow):
 
         self.tabs.addTab(self._build_orders_tab(), "📜 거래 내역")
         self.tabs.addTab(self._build_settings_tab(), "🔑 API && 환경 설정")
+        self.view_stack.addWidget(self.tabs)
 
-        main_layout.addWidget(self.tabs)
+        main_layout.addWidget(self.view_stack)
 
     def _build_summary_card(self, title: str, initial_value: str) -> tuple[QFrame, QLabel]:
         card = QFrame()
@@ -270,9 +305,12 @@ class MainWindow(QMainWindow):
         )
         self.watch_table.setAlternatingRowColors(True)
         self.watch_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.watch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for col in (0, 1, 2):
-            self.watch_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        w_header = self.watch_table.horizontalHeader()
+        w_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        w_header.setMinimumSectionSize(50)
+        w_header.setStretchLastSection(True)
+        for col, width in enumerate((54, 82, 95, 140, 240, 130, 95, 80, 155, 105)):
+            self.watch_table.setColumnWidth(col, width)
         w_layout.addWidget(self.watch_table)
         splitter.addWidget(watch_box)
 
@@ -284,8 +322,12 @@ class MainWindow(QMainWindow):
             ["시장", "코드/티커", "종목명", "보유수량", "평균매입가", "현재가", "평가금액(원화)", "평가손익(수익률)", "수동 청산"]
         )
         self.pos_table.setAlternatingRowColors(True)
-        self.pos_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.pos_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        p_header = self.pos_table.horizontalHeader()
+        p_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        p_header.setMinimumSectionSize(55)
+        p_header.setStretchLastSection(True)
+        for col, width in enumerate((80, 95, 145, 95, 130, 130, 145, 180, 105)):
+            self.pos_table.setColumnWidth(col, width)
         p_layout.addWidget(self.pos_table)
         splitter.addWidget(pos_box)
 
@@ -329,8 +371,12 @@ class MainWindow(QMainWindow):
             ["체결시각", "모드", "시장", "구분", "코드/티커", "종목명", "수량", "체결가", "수수료(원)", "실현손익(원)", "매매 사유"]
         )
         self.orders_table.setAlternatingRowColors(True)
-        self.orders_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.orders_table.horizontalHeader().setSectionResizeMode(10, QHeaderView.ResizeMode.Stretch)
+        o_header = self.orders_table.horizontalHeader()
+        o_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        o_header.setMinimumSectionSize(55)
+        o_header.setStretchLastSection(True)
+        for col, width in enumerate((155, 95, 65, 65, 95, 135, 70, 125, 100, 125, 220)):
+            self.orders_table.setColumnWidth(col, width)
         layout.addWidget(self.orders_table)
         return tab
 
@@ -470,6 +516,25 @@ class MainWindow(QMainWindow):
         self.tg_enabled_chk.setChecked(self.settings.telegram_enabled)
         self.tg_token_edit.setText(self.settings.telegram_bot_token)
         self.tg_chat_edit.setText(self.settings.telegram_chat_id)
+        self._apply_ui_mode()
+
+    def _toggle_ui_mode(self) -> None:
+        self.settings.ui_mode = "expert" if self.settings.ui_mode == "easy" else "easy"
+        self.storage.save_settings(self.settings)
+        self._apply_ui_mode()
+
+    def _apply_ui_mode(self) -> None:
+        is_easy = self.settings.ui_mode != "expert"
+        self.view_stack.setCurrentIndex(0 if is_easy else 1)
+        self.expert_header_box.setVisible(not is_easy)
+        if is_easy:
+            self.btn_toggle_ui_mode.setText("⚙ 상세 화면 (조건식·API 설정)")
+            self.btn_toggle_ui_mode.setObjectName("")
+        else:
+            self.btn_toggle_ui_mode.setText("🏠 간편 화면 (부모님용)")
+            self.btn_toggle_ui_mode.setObjectName("PrimaryBtn")
+        self.btn_toggle_ui_mode.style().unpolish(self.btn_toggle_ui_mode)
+        self.btn_toggle_ui_mode.style().polish(self.btn_toggle_ui_mode)
 
     def _save_settings_from_ui(self) -> None:
         self.settings.kb_base_url = self.kb_url_edit.text().strip() or "https://developer.kbsec.com:32484"
@@ -513,6 +578,7 @@ class MainWindow(QMainWindow):
             self.mode_badge.setObjectName("ModeBadgeVirtual")
         self.mode_badge.style().unpolish(self.mode_badge)
         self.mode_badge.style().polish(self.mode_badge)
+        self.easy_view.set_mode_display(self.settings.mode)
 
     def _on_mode_changed(self) -> None:
         if self.engine and self.engine.isRunning():
@@ -647,12 +713,16 @@ class MainWindow(QMainWindow):
         self._trigger_background_quote_refresh()
 
     def _remove_watch_item(self) -> None:
-        row = self.watch_table.currentRow()
-        if 0 <= row < len(self.watchlist):
-            removed = self.watchlist.pop(row)
-            self.storage.save_watchlist(self.watchlist)
-            self._refresh_watchlist_table()
-            self._append_log(f"감시 종목 삭제: {removed.name}({removed.code})")
+        self._remove_watch_item_by_row(self.watch_table.currentRow())
+
+    def _remove_watch_item_by_row(self, row: int) -> None:
+        if not (0 <= row < len(self.watchlist)):
+            QMessageBox.information(self, "주식 선택", "목록에서 뺄 주식을 먼저 클릭해 선택해 주세요.")
+            return
+        removed = self.watchlist.pop(row)
+        self.storage.save_watchlist(self.watchlist)
+        self._refresh_watchlist_table()
+        self._append_log(f"감시 종목 삭제: {removed.name}({removed.code})")
 
     def _refresh_watchlist_table(self) -> None:
         self.watch_table.clearContents()
@@ -690,6 +760,8 @@ class MainWindow(QMainWindow):
             ind = self._latest_indicators.get(item.code, {})
             self._set_watch_quote_cells(row, quote, ind)
 
+        self.easy_view.set_watchlist(self.watchlist, self._latest_quotes)
+
     def _set_watch_quote_cells(
         self,
         row: int,
@@ -707,9 +779,9 @@ class MainWindow(QMainWindow):
         chg_item = QTableWidgetItem(f"{quote.change_pct:+.2f}%")
         chg_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if quote.change_pct > 0:
-            chg_item.setForeground(QColor("#f87171"))
+            chg_item.setForeground(QColor("#dc2626"))
         elif quote.change_pct < 0:
-            chg_item.setForeground(QColor("#60a5fa"))
+            chg_item.setForeground(QColor("#2563eb"))
 
         rsi_val = ind.get("rsi14")
         rsi_text = f"{rsi_val:.1f}" if rsi_val is not None else "-"
@@ -729,11 +801,25 @@ class MainWindow(QMainWindow):
         if 0 <= row < len(self.watchlist):
             self.watchlist[row].enabled = state == Qt.CheckState.Checked.value
             self.storage.save_watchlist(self.watchlist)
+            self.easy_view.set_watchlist(self.watchlist, self._latest_quotes)
 
     def _on_watch_preset_changed(self, row: int, combo: QComboBox) -> None:
         if 0 <= row < len(self.watchlist):
             self.watchlist[row].preset_id = str(combo.currentData() or "")
             self.storage.save_watchlist(self.watchlist)
+            self.easy_view.set_watchlist(self.watchlist, self._latest_quotes)
+
+    def _on_easy_watch_toggle(self, row: int, checked: bool) -> None:
+        if 0 <= row < len(self.watchlist):
+            self.watchlist[row].enabled = checked
+            self.storage.save_watchlist(self.watchlist)
+            self._refresh_watchlist_table()
+
+    def _on_easy_watch_preset_changed(self, row: int, preset_id: str) -> None:
+        if 0 <= row < len(self.watchlist):
+            self.watchlist[row].preset_id = preset_id
+            self.storage.save_watchlist(self.watchlist)
+            self._refresh_watchlist_table()
 
     # --- 시세 갱신 & 수동 테스트 매수/매도 ---
     def _manual_refresh_quotes(self) -> None:
@@ -741,9 +827,11 @@ class MainWindow(QMainWindow):
         self._append_log("시세 및 지표 수동 갱신 요청")
 
     def _manual_buy_selected(self) -> None:
-        row = self.watch_table.currentRow()
+        self._manual_buy_by_row(self.watch_table.currentRow())
+
+    def _manual_buy_by_row(self, row: int) -> None:
         if not (0 <= row < len(self.watchlist)):
-            QMessageBox.information(self, "종목 선택", "감시 종목 테이블에서 매수할 종목을 먼저 선택해 주세요.")
+            QMessageBox.information(self, "주식 선택", "목록에서 살 주식을 먼저 클릭해 선택해 주세요.")
             return
 
         item = self.watchlist[row]
@@ -819,6 +907,8 @@ class MainWindow(QMainWindow):
             self._sync_idle_timer()
         self.btn_start_stop.style().unpolish(self.btn_start_stop)
         self.btn_start_stop.style().polish(self.btn_start_stop)
+        active_cnt = sum(1 for w in self.watchlist if w.enabled)
+        self.easy_view.set_running_state(is_running, active_cnt)
 
     def _on_engine_quote(self, quote: StockQuote, indicators: dict) -> None:
         self._latest_quotes[quote.code] = quote
@@ -830,6 +920,7 @@ class MainWindow(QMainWindow):
                     self.watch_table.setItem(row, 3, QTableWidgetItem(item.name))
                 self._set_watch_quote_cells(row, quote, indicators)
                 break
+        self.easy_view.update_single_quote(quote)
 
     def _on_engine_order(self, _order: OrderRecord) -> None:
         self._refresh_orders_table()
@@ -848,13 +939,14 @@ class MainWindow(QMainWindow):
         self.lbl_total_assets.setText(f"{summary.total_assets:,.0f} 원")
         self.lbl_cash.setText(f"{summary.cash:,.0f} 원")
 
-        pnl_color = "#f87171" if summary.total_pnl > 0 else ("#60a5fa" if summary.total_pnl < 0 else "#f8fafc")
+        pnl_color = "#dc2626" if summary.total_pnl > 0 else ("#2563eb" if summary.total_pnl < 0 else "#0f172a")
         self.lbl_total_pnl.setText(f"{summary.total_pnl:+,.0f} 원 ({summary.total_pnl_pct:+.2f}%)")
-        self.lbl_total_pnl.setStyleSheet(f"color: {pnl_color}; font-size: 20px; font-weight: 700;")
+        self.lbl_total_pnl.setStyleSheet(f"color: {pnl_color}; font-size: 22px; font-weight: 800;")
 
-        daily_color = "#f87171" if summary.daily_realized_pnl > 0 else ("#60a5fa" if summary.daily_realized_pnl < 0 else "#f8fafc")
+        daily_color = "#dc2626" if summary.daily_realized_pnl > 0 else ("#2563eb" if summary.daily_realized_pnl < 0 else "#0f172a")
         self.lbl_daily_pnl.setText(f"{summary.daily_realized_pnl:+,.0f} 원")
-        self.lbl_daily_pnl.setStyleSheet(f"color: {daily_color}; font-size: 20px; font-weight: 700;")
+        self.lbl_daily_pnl.setStyleSheet(f"color: {daily_color}; font-size: 22px; font-weight: 800;")
+        self.easy_view.update_account(summary)
 
         self.pos_table.clearContents()
         self.pos_table.setRowCount(0)
@@ -872,9 +964,9 @@ class MainWindow(QMainWindow):
 
             pnl_item = QTableWidgetItem(f"{pos.pnl_krw:+,.0f}원 ({pos.pnl_pct:+.2f}%)")
             if pos.pnl_krw > 0:
-                pnl_item.setForeground(QColor("#f87171"))
+                pnl_item.setForeground(QColor("#dc2626"))
             elif pos.pnl_krw < 0:
-                pnl_item.setForeground(QColor("#60a5fa"))
+                pnl_item.setForeground(QColor("#2563eb"))
             self.pos_table.setItem(row, 7, pnl_item)
 
             btn_sell = QPushButton("전량 매도")
@@ -894,7 +986,7 @@ class MainWindow(QMainWindow):
             self.orders_table.setItem(row, 2, QTableWidgetItem("미국" if o.market == "US" else "국내"))
 
             side_item = QTableWidgetItem("매수" if o.side == "BUY" else "매도")
-            side_item.setForeground(QColor("#f87171") if o.side == "BUY" else QColor("#60a5fa"))
+            side_item.setForeground(QColor("#dc2626") if o.side == "BUY" else QColor("#2563eb"))
             self.orders_table.setItem(row, 3, side_item)
 
             self.orders_table.setItem(row, 4, QTableWidgetItem(o.code))
@@ -907,9 +999,9 @@ class MainWindow(QMainWindow):
             pnl_item = QTableWidgetItem(pnl_text)
             if o.side == "SELL":
                 if o.realized_pnl > 0:
-                    pnl_item.setForeground(QColor("#f87171"))
+                    pnl_item.setForeground(QColor("#dc2626"))
                 elif o.realized_pnl < 0:
-                    pnl_item.setForeground(QColor("#60a5fa"))
+                    pnl_item.setForeground(QColor("#2563eb"))
             self.orders_table.setItem(row, 9, pnl_item)
             self.orders_table.setItem(row, 10, QTableWidgetItem(o.reason))
 
@@ -966,6 +1058,7 @@ class MainWindow(QMainWindow):
 
     def _append_log(self, msg: str) -> None:
         self.log_view.appendPlainText(msg)
+        self.easy_view.append_log(msg)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._idle_refresh_timer.stop()

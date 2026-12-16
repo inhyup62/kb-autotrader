@@ -8,6 +8,15 @@ import sys
 from pathlib import Path
 
 
+def get_resource_path(rel_path: str) -> Path:
+    """번들 리소스(아이콘, SVG 등)의 절대 경로를 반환합니다 (개발/PyInstaller .exe 겸용)."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        base = Path(getattr(sys, "_MEIPASS"))
+    else:
+        base = Path(__file__).resolve().parent.parent
+    return base / rel_path
+
+
 def get_app_dir() -> Path:
     """실행 환경(일반 파이썬 또는 PyInstaller .exe)에 맞는 데이터 루트 디렉토리 반환.
 

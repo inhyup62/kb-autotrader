@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..config import get_resource_path
 from ..market_data import MarketDataProvider
 
 
@@ -50,6 +52,9 @@ class StockSearchDialog(QDialog):
 
         self.setWindowTitle("🔍 종목 검색 (국내주식 / 미국주식)")
         self.resize(620, 480)
+        icon_path = get_resource_path("assets/app_icon.ico")
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -94,9 +99,12 @@ class StockSearchDialog(QDialog):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        s_header = self.table.horizontalHeader()
+        s_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        s_header.setMinimumSectionSize(55)
+        s_header.setStretchLastSection(True)
+        for col, width in enumerate((85, 110, 260, 110)):
+            self.table.setColumnWidth(col, width)
         self.table.cellDoubleClicked.connect(self._on_double_click)
         layout.addWidget(self.table, stretch=1)
 

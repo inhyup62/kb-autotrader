@@ -117,7 +117,7 @@ class TestAutoTraderCore(unittest.TestCase):
             pm.export_preset_file("preset_rsi_rebound", export_file)
             imported = pm.import_preset_file(export_file)
             self.assertNotEqual(imported.id, "preset_rsi_rebound")
-            self.assertEqual(imported.name, "RSI 과매도 반등 매매")
+            self.assertEqual(imported.name, "많이 떨어지면 사고, 오르면 팔기 (추천)")
 
     def test_secret_encryption_roundtrip(self) -> None:
         secret = "KB_TEST_SECRET_KEY_12345!"
@@ -187,6 +187,7 @@ class TestAutoTraderCore(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         win = MainWindow()
+        self.assertEqual(win.view_stack.currentIndex(), 0)  # 부모님용 간편 화면이 기본값
         self.assertEqual(win.tabs.count(), 4)
         dlg = StockSearchDialog(win.market_data, initial_query="삼성", parent=win)
         dlg.close()

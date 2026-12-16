@@ -188,8 +188,8 @@ def get_builtin_presets() -> List[StrategyPreset]:
     return [
         StrategyPreset(
             id="preset_rsi_rebound",
-            name="RSI 과매도 반등 매매",
-            description="RSI(14)가 30 이하로 과매도 구간 진입 시 매수하고, +5% 익절 / -3% 손절 또는 RSI 70 이상에서 매도합니다.",
+            name="많이 떨어지면 사고, 오르면 팔기 (추천)",
+            description="주가가 많이 내려왔을 때(RSI 30 이하) 자동으로 사고, +5% 오르면 수익 실현 / -3% 내리면 손실을 막아줍니다.",
             buy_logic="AND",
             buy_rules=[ConditionRule(rule_type="rsi_lte", value=30.0, period=14)],
             sell_rules=[
@@ -203,8 +203,8 @@ def get_builtin_presets() -> List[StrategyPreset]:
         ),
         StrategyPreset(
             id="preset_ma_golden",
-            name="이동평균선 골든크로스",
-            description="단기(5일) 이동평균선이 장기(20일) 이동평균선을 상향 돌파 시 매수, 데드크로스 또는 익절(+7%)/손절(-3%)로 청산합니다.",
+            name="오르는 추세에 사서 수익 내기",
+            description="단기 흐름(5일)이 장기 흐름(20일)을 넘어 상승할 때 사고, +7% 수익 실현 또는 -3% 손실 방지 시 자동으로 팝니다.",
             buy_logic="AND",
             buy_rules=[ConditionRule(rule_type="ma_golden_cross", short_period=5, long_period=20)],
             sell_rules=[
@@ -218,8 +218,8 @@ def get_builtin_presets() -> List[StrategyPreset]:
         ),
         StrategyPreset(
             id="preset_bb_swing",
-            name="볼린저밴드 하단 스윙",
-            description="현재가가 볼린저밴드(20일, 2σ) 하단에 닿으면 분할 매수하고, 상단 도달 또는 트레일링 스탑으로 수익을 지킵니다.",
+            name="쌀 때 조금씩 나눠 사기 (분할매수)",
+            description="주가가 최근 가격대 하단까지 내려오면 최대 3번 나눠서 사고, 고점 대비 2% 빠지면 수익을 지키며 팝니다.",
             buy_logic="AND",
             buy_rules=[ConditionRule(rule_type="bb_lower_touch", period=20, std_dev=2.0)],
             sell_rules=[
@@ -233,8 +233,8 @@ def get_builtin_presets() -> List[StrategyPreset]:
         ),
         StrategyPreset(
             id="preset_dip_quick",
-            name="눌림목 단기 테스트 (빠른 체결 확인용)",
-            description="전일 대비 -0.5% 이하 하락 시 즉시 매수하고 +2% 익절 / -1.5% 손절로 빠르게 동작을 확인하는 연습용 조건식입니다.",
+            name="빠른 연습용 (테스트 추천)",
+            description="조금만 내려가도(-0.5%) 바로 사보고, +2% 오르거나 -1.5% 내리면 바로 팔아보는 연습 전용 설정입니다.",
             buy_logic="OR",
             buy_rules=[
                 ConditionRule(rule_type="change_pct_lte", value=-0.5),
